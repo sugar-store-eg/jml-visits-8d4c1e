@@ -167,7 +167,7 @@ function viewHome(){
       h+='<div class="card"><div class="row"><span class="lbl">حالة جميل النهاردة</span>'+
          '<span class="pill g">'+CONDS[(last.condition||1)-1]+'</span></div>'+
          condSeg(last.condition||1)+
-         '<div class="mut" style="margin-top:6px">آخر تحديث: زيارة رقم '+last.n+' — '+esc(fmtShort(last.date))+'</div></div>';
+         '<div class="mut" style="margin-top:6px">آخر زيارة: رقم '+last.n+' — '+esc(fmtShort(last.date))+'</div></div>';
     }
     h+='<div class="card"><div class="row"><span class="lbl">آخر زيارة — رقم '+last.n+'</span>'+
        '<span class="mut">'+esc(fmtShort(last.date))+'</span></div><div class="chips" style="margin-top:9px">'+
@@ -222,7 +222,13 @@ function viewForm(){
      '<button data-act="found" data-v="0" class="'+(D.found?'':'on red')+'">لأ</button></div></div>';
 
   h+='<div class="field"><div class="fl"><span class="ico">'+ICO.cal+'</span>تاريخ الزيارة</div>'+
-     '<input class="txt" type="date" data-act="date" value="'+esc(D.date)+'"></div>';
+     '<div class="step"><div class="val" style="font-size:14.5px">'+esc(fmtLong(D.date))+'</div>'+
+     '<div style="display:flex;align-items:center;gap:8px">'+
+     '<button class="ctl" data-act="day" data-d="-1" aria-label="اليوم اللي فات">‹</button>'+
+     '<button class="ctl" data-act="day" data-d="1" aria-label="اليوم اللي بعده" '+(D.date>=todayISO()?'disabled style="opacity:.45"':'')+'>›</button>'+
+     '</div></div>'+
+     (D.date!==todayISO()?'<button class="btn2" style="margin-top:9px;padding:9px;font-size:12px" data-act="today">رجّع للنهاردة</button>':'')+
+     '</div>';
 
   if(D.found){
     var fc='<div class="chips">';
@@ -556,6 +562,10 @@ document.addEventListener('click', function(ev){
     case 'open': go('#/visit/'+el.getAttribute('data-id')); break;
     case 'edit': var v=byId(el.getAttribute('data-id')); if(v){ S.draft=draftFrom(v); go('#/edit'); } break;
     case 'back': if(history.length>1) history.back(); else go('#/home'); break;
+    case 'day':
+      if(D){ var dd=parseISO(D.date); dd.setDate(dd.getDate()+(+el.getAttribute('data-d'))); var iso=isoOf(dd); if(iso>todayISO()) break; D.date=iso; render(); }
+      break;
+    case 'today': if(D){ D.date=todayISO(); render(); } break;
     case 'found': if(D){ D.found=el.getAttribute('data-v')==='1'; render(); } break;
     case 'food': if(D){ var id=el.getAttribute('data-id'), p=D.foods.indexOf(id); if(p>=0) D.foods.splice(p,1); else D.foods.push(id); render(); } break;
     case 'water': if(D){ D.water=Math.max(0, (+D.water||0)+(+el.getAttribute('data-d'))); render(); } break;
