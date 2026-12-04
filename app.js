@@ -425,7 +425,7 @@ function viewHistory(){
   for(var j=0;j<arr.length;j++){
     var v=arr[j];
     var detail = v.found
-      ? ((v.foods||[]).map(function(id){return foodById(id).t;}).join(' و ')||'من غير أكل')+' • '+fmtNum(v.water)+' لتر • '+fmtNum(v.km)+' كم'
+      ? ((v.foods||[]).map(function(id){return foodById(id).t;}).join(' و ')||'من غير أكل')+' • '+((v.water===null||v.water===undefined)?'مياه مش مسجلة':fmtNum(v.water)+' لتر')+' • '+fmtNum(v.km)+' كم'
       : 'مالقيتوش • '+fmtNum(v.km)+' كم مشي';
     var extra = (v.companions&&v.companions.length? 'معاه: '+v.companions.join('، ') : 'لوحده') + (v.video?' • فيديو ✓':'');
     h+='<button class="rowitem" data-act="open" data-id="'+v.id+'">'+
