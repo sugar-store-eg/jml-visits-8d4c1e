@@ -1,5 +1,10 @@
 /* ---------- helpers ---------- */
 var KEY = 'jamil.visits.v1';
+var SUPA_URL = 'https://yomiwucdhbnkktafijpo.supabase.co';
+var SUPA_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlvbWl3dWNkaGJua2t0YWZpanBvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU2MjQ0MDQsImV4cCI6MjExMTIwMDQwNH0.IVamjsFldeKKUEU5SmG7txlU1vdZNbYX_QyZNvYSz7U';
+var TBL = SUPA_URL + '/rest/v1/jamil_visits';
+var PENDING = 'jamil.pending.v1';
+var LEGACY_WATER = 540;
 var $app = document.getElementById('app');
 var $toast = document.getElementById('toast');
 
@@ -38,7 +43,9 @@ var FOODS = [
   {id:'tofaah',  t:'تفاح',  c:'#D9807A'},
   {id:'battikh', t:'بطيخ',  c:'#9ED08A'},
   {id:'khiyar',  t:'خيار',  c:'#7FBF8A'},
-  {id:'batata',  t:'بطاطا', c:'#C98F6B'}
+  {id:'batata',  t:'بطاطا', c:'#C98F6B'},
+  {id:'sprout',  t:'عروش البطاطا', c:'#7FB07A'},
+  {id:'romman',  t:'رمان',  c:'#C0564F'}
 ];
 var CONDS = ['تعبان', 'ضعيف', 'زي ما هو', 'أحسن', 'أحسن كتير'];
 
@@ -60,6 +67,16 @@ function fmtShort(iso){
   try{ return new Intl.DateTimeFormat('ar-EG-u-nu-latn',{day:'numeric',month:'long'}).format(parseISO(iso)); }
   catch(e){ return iso; }
 }
+function monthLabel(ym){
+  if(!ym) return '';
+  try{ var p=ym.split('-'); return new Intl.DateTimeFormat('ar-EG-u-nu-latn',{month:'long',year:'numeric'}).format(new Date(+p[0],(+p[1])-1,1)); }
+  catch(e){ return ym; }
+}
+function vDate(v){ return v && v.date ? fmtLong(v.date) : (v && v.month ? monthLabel(v.month) : 'تاريخ غير مسجل'); }
+function vDateShort(v){ return v && v.date ? fmtShort(v.date) : (v && v.month ? monthLabel(v.month) : '—'); }
+function vKey(v){ return (v.date || v.month || '0000-00'); }
+function waterLabel(v){ return (v.water===null || v.water===undefined) ? 'مش مسجلة' : fmtNum(v.water)+' لتر'; }
+function condLabel(v){ return (v.condition>0) ? CONDS[v.condition-1] : 'مش مسجلة'; }
 function fmtNum(n){ return new Intl.NumberFormat('en-US').format(n||0); }
 function toast(msg){ $toast.textContent=msg; $toast.className='show'; clearTimeout(toast._t); toast._t=setTimeout(function(){ $toast.className=''; },2400); }
 
@@ -79,16 +96,83 @@ function persist(){
   try{ localStorage.setItem(KEY, JSON.stringify({version:1, visits:S.visits})); return true; }
   catch(e){ toast('مش قادر أحفظ على الجهاز ده'); return false; }
 }
+function hdr(extra){
+  var h={apikey:SUPA_KEY, Authorization:'Bearer '+SUPA_KEY, 'Content-Type':'application/json'};
+  if(extra) for(var k in extra) h[k]=extra[k];
+  return h;
+}
+function rowToVisit(r){
+  return { id:r.id, n:+r.n, date:r.date||null, month:r.month||null, found:!!r.found,
+    foods:Array.isArray(r.foods)?r.foods:[], water:(r.water===null||r.water===undefined)?null:+r.water,
+    km:+r.km||0, companions:Array.isArray(r.companions)?r.companions:[], video:!!r.video,
+    videoLinks:Array.isArray(r.video_links)?r.video_links:[], condition:+r.condition||0, notes:r.notes||'' };
+}
+function visitToRow(v){
+  return { id:v.id, n:+v.n, month:v.month || (v.date?v.date.slice(0,7):null), date:v.date||null,
+    found:!!v.found, foods:v.foods||[], water:(v.water===null||v.water===undefined)?null:+v.water,
+    km:+v.km||0, companions:v.companions||[], video:!!v.video, video_links:v.videoLinks||[],
+    condition:+v.condition||0, notes:v.notes||'', deleted:!!v.deleted };
+}
+function resolveRows(rows){
+  var byN={};
+  for(var i=0;i<rows.length;i++){
+    var r=rows[i], k=String(r.n), cur=byN[k];
+    if(!cur || String(r.created_at) >= String(cur.created_at)) byN[k]=r;
+  }
+  var out=[];
+  for(var k2 in byN){ if(!byN[k2].deleted) out.push(rowToVisit(byN[k2])); }
+  return out.sort(function(a,b){ var ka=vKey(a), kb=vKey(b); return ka===kb?(a.n-b.n):(ka<kb?-1:1); });
+}
+function pendingList(){ try{ return JSON.parse(localStorage.getItem(PENDING)||'[]'); }catch(e){ return []; } }
+function setPending(l){ try{ localStorage.setItem(PENDING, JSON.stringify(l)); }catch(e){} }
+function queueRow(row){ var l=pendingList(); l.push(row); setPending(l); }
+async function postRow(row){
+  var r = await fetch(TBL, { method:'POST', headers:hdr({Prefer:'return=minimal'}), body:JSON.stringify(row) });
+  if(!r.ok) throw new Error('push '+r.status);
+}
+async function pushRow(row){
+  try{ await postRow(row); return true; }
+  catch(e){ queueRow(row); return false; }
+}
+async function flushPending(){
+  var l=pendingList(); if(!l.length) return;
+  var left=[];
+  for(var i=0;i<l.length;i++){
+    try{ await postRow(l[i]); }catch(e){ left.push(l[i]); }
+  }
+  setPending(left);
+}
+async function pull(){
+  try{
+    await flushPending();
+    var r = await fetch(TBL+'?select=*&order=created_at.asc&limit=5000', { headers:hdr() });
+    if(!r.ok) throw new Error('pull '+r.status);
+    var rows = await r.json();
+    if(Array.isArray(rows) && rows.length){
+      S.visits = resolveRows(rows);
+      persist();
+      S.online = true;
+      render();
+    }
+  }catch(e){
+    S.online = false;
+    console.warn('offline', e);
+  }
+}
 function data(){ return S.demo ? DEMO : S.visits; }
 function sorted(){
-  return data().slice().sort(function(a,b){ return a.date===b.date ? (a.n-b.n) : (a.date<b.date?-1:1); });
+  return data().slice().sort(function(a,b){ var ka=vKey(a), kb=vKey(b); return ka===kb ? (a.n-b.n) : (ka<kb?-1:1); });
 }
 function byId(id){ var arr=data(); for(var i=0;i<arr.length;i++) if(arr[i].id===id) return arr[i]; return null; }
 function totals(){
-  var v=data(), t={trips:v.length, litres:0, km:0, missed:0, seen:0};
+  var v=data(), t={trips:v.length, litres:LEGACY_WATER, km:0, missed:0, seen:0, waterKnown:0, waterMissing:0};
   for(var i=0;i<v.length;i++){
     t.km += +v[i].km||0;
-    if(v[i].found){ t.litres += +v[i].water||0; t.seen++; } else { t.missed++; }
+    if(v[i].found){
+      t.seen++;
+      if(v[i].water===null || v[i].water===undefined){ t.waterMissing++; }
+      else { t.litres += +v[i].water||0; t.waterKnown++; }
+    } else { t.missed++; }
   }
   return t;
 }
@@ -159,20 +243,23 @@ function viewHome(){
   }else{
     h+='<div class="stats">'+
        statCard(ICO.camel,'s',fmtNum(t.trips),'','رحلة لجميل')+
-       statCard(ICO.drop,'b',fmtNum(t.litres),'لتر','مياه ودّيتها له')+
+       statCard(ICO.drop,'b',fmtNum(t.litres),'لتر','مياه (السجل القديم)')+
        statCard(ICO.road,'g',fmtNum(t.km),'كم','مشي في البحث عنه')+
        statCard(ICO.cal,'p',fmtNum(t.missed),'','مرات رحت وما لقيتهوش')+
        '</div>';
-    if(last && last.found){
+    if(last && last.found && last.condition>0){
       h+='<div class="card"><div class="row"><span class="lbl">حالة جميل النهاردة</span>'+
          '<span class="pill g">'+CONDS[(last.condition||1)-1]+'</span></div>'+
          condSeg(last.condition||1)+
-         '<div class="mut" style="margin-top:6px">آخر زيارة: رقم '+last.n+' — '+esc(fmtShort(last.date))+'</div></div>';
+         '<div class="mut" style="margin-top:6px">آخر زيارة: رقم '+last.n+' — '+esc(vDateShort(last))+'</div></div>';
+    }else if(last){
+      h+='<div class="card"><div class="row"><span class="lbl">حالة جميل</span><span class="pill s">مش مسجلة</span></div>'+
+         '<div class="mut" style="margin-top:6px">الزيارات القديمة جاية من الداشبورد اللي فات، والحالة مش متسجلة فيها. أول زيارة جديدة تسجلها هتظهر هنا.</div></div>';
     }
     h+='<div class="card"><div class="row"><span class="lbl">آخر زيارة — رقم '+last.n+'</span>'+
-       '<span class="mut">'+esc(fmtShort(last.date))+'</span></div><div class="chips" style="margin-top:9px">'+
+       '<span class="mut">'+esc(vDateShort(last))+'</span></div><div class="chips" style="margin-top:9px">'+
        (last.found?
-         ('<span class="chip"><span class="dot" style="background:#8FB3D9"></span>'+fmtNum(last.water)+' لتر مياه</span>'+
+         ('<span class="chip"><span class="dot" style="background:#8FB3D9"></span>'+waterLabel(last)+'</span>'+
           '<span class="chip"><span class="dot" style="background:#7FB89A"></span>'+fmtNum(last.km)+' كم مشي</span>'+ foodChips(last.foods))
          : ('<span class="chip" style="background:#FBE9E7;border-color:#F3D6D3;color:#C9635D">مالقيتوش</span>'+
             '<span class="chip"><span class="dot" style="background:#7FB89A"></span>'+fmtNum(last.km)+' كم مشي</span>'))+
@@ -288,7 +375,7 @@ function monthGrid(ym){
   var lead=(first.getDay()+1)%7; /* Saturday-first */
   var map={};
   var arr=sorted();
-  for(var i=0;i<arr.length;i++){ if(arr[i].date.slice(0,7)===ym) map[arr[i].date]=arr[i]; }
+  for(var i=0;i<arr.length;i++){ if(arr[i].date && arr[i].date.slice(0,7)===ym) map[arr[i].date]=arr[i]; }
   var names=['س','ح','ن','ث','ر','خ','ج'];
   var h='<div class="gridcal">';
   for(var w=0;w<7;w++) h+='<div class="d hd">'+names[w]+'</div>';
@@ -303,10 +390,16 @@ function monthGrid(ym){
   }
   return h+'</div>';
 }
+function monthOnlyNote(ym){
+  var arr=sorted(), n=0;
+  for(var i=0;i<arr.length;i++){ if(!arr[i].date && (arr[i].month||'')===ym) n++; }
+  if(!n) return '';
+  return '<div class="mut" style="margin-top:8px;line-height:1.7">+ '+fmtNum(n)+' زيارة من السجل القديم مسجلة بالشهر بس (من غير يوم)، فهي في القايمة تحت مش في الكالندر.</div>';
+}
 function viewHistory(){
   var arr=sorted().slice().reverse();
   var months=[];
-  for(var i=0;i<arr.length;i++){ var ym=arr[i].date.slice(0,7); if(months.indexOf(ym)<0) months.push(ym); }
+  for(var i=0;i<arr.length;i++){ var ym=(arr[i].date||arr[i].month||'').slice(0,7); if(ym && months.indexOf(ym)<0) months.push(ym); }
   if(!S.month) S.month = months[0] || todayISO().slice(0,7);
   var h=demoBanner();
   h+='<div class="topbar"><div class="t">سجل الزيارات</div><span class="pill s">'+fmtNum(arr.length)+' زيارة</span></div>';
@@ -325,7 +418,8 @@ function viewHistory(){
      '<button class="ctl" style="width:28px;height:28px;font-size:14px" data-act="month" data-d="-1">›</button></span></div>'+
      monthGrid(S.month)+
      '<div class="chips" style="margin-top:10px"><span class="chip on"><span class="dot" style="background:#2E7D5B"></span>شفت جميل</span>'+
-     '<span class="chip" style="background:#FBE9E7;border-color:#F3D6D3;color:#C9635D"><span class="dot" style="background:#C9635D"></span>مالقيتوش</span></div></div>';
+     '<span class="chip" style="background:#FBE9E7;border-color:#F3D6D3;color:#C9635D"><span class="dot" style="background:#C9635D"></span>مالقيتوش</span></div>'+
+     monthOnlyNote(S.month)+'</div>';
 
   h+='<div class="sec">الزيارات</div>';
   for(var j=0;j<arr.length;j++){
@@ -337,7 +431,7 @@ function viewHistory(){
     h+='<button class="rowitem" data-act="open" data-id="'+v.id+'">'+
        '<div class="num '+(v.found?'ok':'no')+'">'+v.n+'</div>'+
        '<div style="flex:1"><div style="font-size:12.5px;font-weight:800">'+esc(detail)+'</div>'+
-       '<div class="mut">'+esc(fmtLong(v.date))+' • '+esc(extra)+'</div></div>'+
+       '<div class="mut">'+esc(vDate(v))+(v.date?'':' • اليوم مش مسجل')+' • '+esc(extra)+'</div></div>'+
        '<span class="pill '+(v.found?'g':'p')+'">'+(v.found?'شفت جميل':'مالقيتوش')+'</span></button>';
   }
   return h+navBar('history');
@@ -351,14 +445,14 @@ function viewVisit(id){
   h+='<div class="topbar"><div class="t">زيارة رقم '+v.n+'</div><button class="back" data-act="back"><span class="ico">'+ICO.back+'</span></button></div>';
   if(v.found){
     h+='<div class="hero green"><div class="hero-ico">'+ICO.camel+'</div><div style="z-index:1">'+
-       '<div class="hero-t" style="font-size:17px">'+esc(fmtLong(v.date))+'</div>'+
-       '<div class="hero-s">الحالة: '+CONDS[(v.condition||1)-1]+' • الرحلة رقم '+v.n+'</div></div></div>';
+       '<div class="hero-t" style="font-size:17px">'+esc(vDate(v))+'</div>'+
+       '<div class="hero-s">الحالة: '+condLabel(v)+' • الرحلة رقم '+v.n+'</div></div></div>';
     h+='<div class="stats">'+
-       statCard(ICO.drop,'b',fmtNum(v.water),'لتر','مياه')+
+       statCard(ICO.drop,'b',(v.water===null?'—':fmtNum(v.water)),'لتر','مياه')+
        statCard(ICO.road,'g',fmtNum(v.km),'كم','مسافة')+'</div>';
   }else{
     h+='<div class="hero" style="background:linear-gradient(140deg,#FBEAE8,#F6DEDA)"><div class="hero-ico" style="color:#C9635D">'+ICO.camel+'</div>'+
-       '<div style="z-index:1"><div class="hero-t" style="font-size:17px">'+esc(fmtLong(v.date))+'</div>'+
+       '<div style="z-index:1"><div class="hero-t" style="font-size:17px">'+esc(vDate(v))+'</div>'+
        '<div class="hero-s" style="color:#A9605B">مالقيتوش النهاردة • الرحلة رقم '+v.n+'</div></div></div>';
     h+='<div class="stats single">'+statCard(ICO.road,'g',fmtNum(v.km),'كم','مشي في البحث')+'</div>';
   }
@@ -370,6 +464,7 @@ function viewVisit(id){
     kv+='<div class="kv"><span class="k">معاه</span><span class="v">'+((v.companions&&v.companions.length)?esc(v.companions.join('، ')):'لوحده')+'</span></div>';
     kv+='<div class="kv"><span class="k">فيديو</span><span class="v">'+(v.video?'أيوه':'لأ')+'</span></div>';
   }
+  if(v.water===null||v.water===undefined) kv+='<div class="kv"><span class="k">المياه</span><span class="v">مش مسجلة في الزيارة دي (الإجمالي 540 لتر من السجل القديم)</span></div>';
   if(v.notes) kv+='<div class="kv"><span class="k">الملاحظات</span><span class="v">'+esc(v.notes)+'</span></div>';
   if(kv) h+='<div class="card">'+kv+'</div>';
 
@@ -404,7 +499,7 @@ function chartSVG(){
   for(i=0;i<n;i++) path += (i?'L':'M') + xs[i].toFixed(1)+','+ys[i].toFixed(1);
   var area = path + ' L'+xs[n-1].toFixed(1)+','+H+' L'+xs[0].toFixed(1)+','+H+' Z';
   return '<div class="chart"><div class="row" style="padding:0 6px 6px"><span class="lbl">حالته مع كل زيارة</span>'+
-    '<span class="pill g">'+CONDS[(arr[n-1].condition||1)-1]+'</span></div>'+
+    '<span class="pill g">'+condLabel(arr[n-1])+'</span></div>'+
     '<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="110">'+
     '<defs><linearGradient id="gg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2E7D5B" stop-opacity=".22"/>'+
     '<stop offset="100%" stop-color="#2E7D5B" stop-opacity="0"/></linearGradient></defs>'+
@@ -412,7 +507,7 @@ function chartSVG(){
     '<path d="'+path+'" fill="none" stroke="#2E7D5B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>'+
     '<circle cx="'+xs[n-1].toFixed(1)+'" cy="'+ys[n-1].toFixed(1)+'" r="4.2" fill="#2E7D5B"/>'+
     '<circle cx="'+xs[0].toFixed(1)+'" cy="'+ys[0].toFixed(1)+'" r="3.6" fill="#fff" stroke="#C9635D" stroke-width="2.4"/>'+
-    '</svg><div class="legend"><span>'+esc(fmtShort(arr[0].date))+' — أول زيارة</span><span style="margin-inline-start:auto">النهاردة</span></div></div>';
+    '</svg><div class="legend"><span>'+esc(vDateShort(arr[0]))+' — أول زيارة</span><span style="margin-inline-start:auto">النهاردة</span></div></div>';
 }
 function viewStory(){
   var t=totals(), arr=sorted();
@@ -438,16 +533,16 @@ function viewStory(){
     try{ var p=mk.split('-'); mkLabel=new Intl.DateTimeFormat('ar-EG-u-nu-latn',{month:'long',year:'numeric'}).format(new Date(+p[0],(+p[1])-1,1)); }catch(e){}
 
     h+='<div class="card"><div class="lbl" style="margin-bottom:4px">أهم المواقف</div>';
-    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أول زيارة — '+esc(fmtShort(first.date))+'</div>'+
+    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أول زيارة — '+esc(vDateShort(first))+'</div>'+
        '<div class="mut">من هنا بدأت الحكاية</div></div></div>';
-    if(bestCond) h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أعلى حالة — '+esc(fmtShort(bestCond.date))+'</div>'+
+    if(bestCond) h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أعلى حالة — '+esc(vDateShort(bestCond))+'</div>'+
        '<div class="mut">'+CONDS[(bestCond.condition||1)-1]+'</div></div></div>';
-    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أطول يوم مشي — '+esc(fmtShort(bestKm.date))+'</div>'+
+    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أطول يوم مشي — '+esc(vDateShort(bestKm))+'</div>'+
        '<div class="mut">'+fmtNum(bestKm.km)+' كم في يوم واحد</div></div></div>';
     if(mk) h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">أكتر شهر — '+esc(mkLabel)+'</div>'+
        '<div class="mut">'+fmtNum(mc[mk])+' زيارة في شهر واحد</div></div></div>';
-    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">آخر زيارة — '+esc(fmtShort(last.date))+'</div>'+
-       '<div class="mut">'+(last.found?('الحالة: '+CONDS[(last.condition||1)-1]):'رحت وما لقيتهوش')+'</div></div></div>';
+    h+='<div class="tl"><span class="dot a"></span><div><div style="font-size:12.5px;font-weight:800">آخر زيارة — '+esc(vDateShort(last))+'</div>'+
+       '<div class="mut">'+(last.found?('الحالة: '+condLabel(last)):'رحت وما لقيتهوش')+'</div></div></div>';
     h+='</div>';
   }else{
     h+='<div class="empty"><div class="t">الحكاية لسه مبدئتش</div><div class="s">أول زيارة تسجلها، من هنا هتشوف حكاية جميل كلها في صفحة واحدة.</div></div>';
@@ -464,7 +559,7 @@ function viewBackup(){
      '<div class="mut" style="margin-top:6px;line-height:1.8">كل الزيارات محفوظة جوه المتصفح على التليفون ده بس — مفيش سيرفر ولا حساب. '+
      'لو مسحت بيانات المتصفح أو غيّرت التليفون، البيانات تروح. عشان كده صدّر نسخة احتياطية من وقت للتاني، واستوردها على أي تليفون تاني.</div>'+
      '<div class="chips" style="margin-top:10px"><span class="chip">'+fmtNum(t.trips)+' زيارة محفوظة</span>'+
-     '<span class="chip">آخر تحديث: '+(sorted().length?esc(fmtShort(sorted()[sorted().length-1].date)):'—')+'</span></div></div>';
+     '<span class="chip">آخر زيارة: '+(sorted().length?esc(vDateShort(sorted()[sorted().length-1])):'—')+'</span></div></div>';
   h+='<button class="cta" data-act="export"><span class="ico">'+ICO.up+'</span> صدّر نسخة احتياطية (ملف JSON)</button>';
   h+='<button class="btn2" data-act="import"><span class="ico">'+ICO.down+'</span> استورد نسخة من ملف</button>';
   h+='<div class="card"><div class="lbl">بيانات تجريبية</div><div class="mut" style="margin:6px 0 10px">عرض الصفحة بأرقام وزيارات وهمية عشان تشوف شكلها. مش بتتحفظ ومش بتلمس بياناتك.</div>'+
@@ -515,9 +610,13 @@ function saveDraft(){
   if(!v.found){ v.water=0; v.foods=[]; v.companions=[]; v.video=false; v.videoLinks=[]; v.condition=0; }
   if(!v.n) v.n=nextN();
   var idx=-1, i;
-  for(i=0;i<S.visits.length;i++) if(S.visits[i].id===v.id) idx=i;
+  for(i=0;i<S.visits.length;i++) if(S.visits[i].n===v.n) idx=i;
   if(idx>=0) S.visits[idx]=v; else S.visits.push(v);
-  persist(); S.draft=null;
+  persist();
+  pushRow(visitToRow(v)).then(function(ok){
+    if(ok){ pull(); } else { toast('اتسجلت على الجهاز — هتترفع لما النت يرجع'); }
+  });
+  S.draft=null;
   go('#/home'); toast('اتسجلت الزيارة رقم '+v.n);
 }
 function doExport(){
@@ -579,9 +678,14 @@ document.addEventListener('click', function(ev){
     case 'save': saveDraft(); break;
     case 'del':
       var vv=byId(el.getAttribute('data-id'));
-      if(vv && confirm('تمسح الزيارة رقم '+vv.n+'؟')){
+      if(vv && confirm('تمسح الزيارة رقم '+vv.n+' من السجل؟')){
         if(S.demo){ toast('دي بيانات تجريبية'); break; }
-        S.visits=S.visits.filter(function(x){ return x.id!==vv.id; }); persist(); go('#/history'); toast('اتمسحت');
+        var tomb = { id:'del-'+vv.n+'-'+Date.now().toString(36), n:vv.n, month:vv.month||null, date:vv.date||null,
+          found:vv.found, foods:[], water:null, km:vv.km||0, companions:[], video:false, videoLinks:[],
+          condition:0, notes:'', deleted:true };
+        S.visits=S.visits.filter(function(x){ return x.n!==vv.n; }); persist();
+        pushRow(visitToRow(tomb)).then(function(ok){ if(ok) pull(); });
+        go('#/history'); toast('اتمسحت');
       } break;
     case 'month':
       if(S.month){ var p=S.month.split('-'), d0=new Date(+p[0], (+p[1])-1 + (+el.getAttribute('data-d')), 1); S.month=isoOf(d0).slice(0,7); render(); }
@@ -615,3 +719,5 @@ document.addEventListener('input', function(ev){
 window.addEventListener('hashchange', render);
 load();
 render();
+pull();
+setInterval(function(){ if(!document.hidden) pull(); }, 60000);
